@@ -1,0 +1,65 @@
+name: proxy-probe
+
+on:
+  workflow_dispatch:
+    inputs:
+      vless_url:
+        description: VLESS URL to test
+        required: true
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Probe publish endpoint and VLESS tunnel
+        env:
+          VL: ${{ inputs.vless_url }}
+        run: |
+          echo "=== direct baseline on runner ==="
+          curl -s -m 20 -o /dev/null -w 'direct_cf5MB code=%{http_code} total=%{time_total} size=%{size_download} speed=%{speed_download}\n' 'https://speed.cloudflare.com/__down?bytes=5000000'
+          echo "=== instabox publish 8000 ==="
+          curl -s -m 20 -o /dev/null -w 'pub8000 code=%{http_code} ttfb=%{time_starttransfer} total=%{time_total} size=%{size_download} speed=%{speed_download}\n' 'https://8000-agrner33obful2nn6tqqwlieja.instabox.tech/ep8.mp4'
+          echo "=== instabox publish 3000 sub x3 ==="
+          for i in 1 2 3; do curl -s -m 20 -o /dev/null -w 'pub3000 code=%{http_code} total=%{time_total}\n' 'https://3000-agrner33obful2nn6tqqwlieja.instabox.tech/sub'; done
+          echo "=== xray ==="
+          mkdir -p /tmp/x && cd /tmp/x
+          curl -fsSL -o xray.zip https://github.com/XTLS/Xray-core/releases/latest/download/Xray-linux-64.zip
+          unzip -q -o xray.zip
+          chmod +x xray
+          ./xray version | head -1
+          python3 - <<'PY'
+          import json, os, urllib.parse
+          u = os.environ['VL'].strip()
+          p = urllib.parse.urlparse(u)
+          q = urllib.parse.parse_qs(p.query)
+          host = p.hostname
+          port = p.port or 443
+          uid = p.username
+          path = urllib.parse.unquote(q.get('path', ['/'])[0])
+          sni = q.get('sni', [host])[0]
+          wshost = q.get('host', [sni])[0]
+          cfg = {
+              "log": {"loglevel": "warning"},
+              "inbounds": [{"listen": "127.0.0.1", "port": 1080, "protocol": "socks", "settings": {"udp": False}}],
+              "outbounds": [{
+                  "protocol": "vless",
+                  "settings": {"vnext": [{"address": host, "port": port, "users": [{"id": uid, "encryption": "none"}]}]},
+                  "streamSettings": {
+                      "network": "ws",
+                      "security": "tls",
+                      "tlsSettings": {"serverName": sni, "fingerprint": "chrome"},
+                      "wsSettings": {"path": path, "headers": {"Host": wshost}}
+                  }
+              }]
+          }
+          open('/tmp/x/config.json', 'w').write(json.dumps(cfg, indent=1))
+          PY
+          (./xray run -c /tmp/x/config.json > /tmp/x/xray.log 2>&1 &)
+          sleep 3
+          echo "=== via tunnel ==="
+          curl -s -m 25 -x socks5h://127.0.0.1:1080 -o /dev/null -w 'example code=%{http_code} total=%{time_total}\n' http://example.com/
+          curl -s -m 25 -x socks5h://127.0.0.1:1080 -o /dev/null -w 'g204 code=%{http_code} total=%{time_total}\n' https://www.google.com/generate_204
+          curl -s -m 25 -x socks5h://127.0.0.1:1080 -o /dev/null -w 'yt code=%{http_code} total=%{time_total}\n' https://www.youtube.com/
+          curl -s -m 30 -x socks5h://127.0.0.1:1080 -o /dev/null -w 'tunnel_cf5MB code=%{http_code} ttfb=%{time_starttransfer} total=%{time_total} size=%{size_download} speed=%{speed_download}\n' 'https://speed.cloudflare.com/__down?bytes=5000000'
+          echo "=== xray log ==="
+          tail -20 /tmp/x/xray.log
