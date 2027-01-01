@@ -1,0 +1,56 @@
+name: instabox-keepalive
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Renew InstaBox activity lease (wake if paused)
+        env:
+          INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys, time, urllib.request, urllib.error
+
+          API = "https://api.instabox.sh"
+          KEY = os.environ["INSTABOX_API_KEY"]
+          MID = "m_agrner33obful2nn6tqqwlieja"
+          LEASE = "pally-keeper"
+
+          def req(method, path, body=None, idem=None):
+              data = json.dumps(body).encode() if body is not None else None
+              r = urllib.request.Request(API + path, data=data, method=method)
+              r.add_header("X-API-Key", KEY)
+              if data:
+                  r.add_header("Content-Type", "application/json")
+              if idem:
+                  r.add_header("Idempotency-Key", idem)
+              try:
+                  with urllib.request.urlopen(r, timeout=30) as resp:
+                      return resp.status, resp.read().decode(errors="replace")
+              except urllib.error.HTTPError as e:
+                  return e.code, e.read().decode(errors="replace")
+
+          def renew():
+              return req("PUT", f"/v1/machines/{MID}/activity-leases/{LEASE}", {"ttlSeconds": 900})
+
+          st, body = renew()
+          print("lease", st, body[:200])
+          if not (200 <= st < 300):
+              ts = str(int(time.time()))
+              c1, b1 = req("POST", f"/v1/machines/{MID}/resume", {}, f"resume-{MID}-{ts}")
+              print("resume", c1, b1[:200])
+              if c1 not in (200, 202):
+                  c2, b2 = req("POST", f"/v1/machines/{MID}/start", {}, f"start-{MID}-{ts}")
+                  print("start", c2, b2[:200])
+              time.sleep(8)
+              st, body = renew()
+              print("lease after wake", st, body[:200])
+          if not (200 <= st < 300):
+              sys.exit(1)
+          print("ok")
+          PY
