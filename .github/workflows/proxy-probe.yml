@@ -15,10 +15,11 @@ jobs:
         env:
           VL: ${{ inputs.vless_url }}
         run: |
+          set +e
           echo "=== direct baseline on runner ==="
           curl -s -m 20 -o /dev/null -w 'direct_cf5MB code=%{http_code} total=%{time_total} size=%{size_download} speed=%{speed_download}\n' 'https://speed.cloudflare.com/__down?bytes=5000000'
-          echo "=== instabox publish 8000 ==="
-          curl -s -m 20 -o /dev/null -w 'pub8000 code=%{http_code} ttfb=%{time_starttransfer} total=%{time_total} size=%{size_download} speed=%{speed_download}\n' 'https://8000-agrner33obful2nn6tqqwlieja.instabox.tech/ep8.mp4'
+          echo "=== instabox publish 8000 (10s) ==="
+          curl -s -m 10 -o /dev/null -w 'pub8000 code=%{http_code} ttfb=%{time_starttransfer} total=%{time_total} size=%{size_download} speed=%{speed_download}\n' 'https://8000-agrner33obful2nn6tqqwlieja.instabox.tech/ep8.mp4'
           echo "=== instabox publish 3000 sub x3 ==="
           for i in 1 2 3; do curl -s -m 20 -o /dev/null -w 'pub3000 code=%{http_code} total=%{time_total}\n' 'https://3000-agrner33obful2nn6tqqwlieja.instabox.tech/sub'; done
           echo "=== xray ==="
@@ -63,3 +64,4 @@ jobs:
           curl -s -m 30 -x socks5h://127.0.0.1:1080 -o /dev/null -w 'tunnel_cf5MB code=%{http_code} ttfb=%{time_starttransfer} total=%{time_total} size=%{size_download} speed=%{speed_download}\n' 'https://speed.cloudflare.com/__down?bytes=5000000'
           echo "=== xray log ==="
           tail -20 /tmp/x/xray.log
+          exit 0
