@@ -1,0 +1,69 @@
+name: instabox-exec
+
+on:
+  workflow_dispatch:
+    inputs:
+      cmd:
+        description: Shell command to run in the sandbox
+        required: false
+        default: ""
+      api_method:
+        description: Direct InstaBox API method
+        required: false
+        default: ""
+      api_path:
+        description: Direct InstaBox API path
+        required: false
+        default: ""
+      api_body:
+        description: Direct InstaBox API JSON body
+        required: false
+        default: "{}"
+
+jobs:
+  exec:
+    runs-on: ubuntu-latest
+    env:
+      INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
+      CMD: ${{ inputs.cmd }}
+      API_METHOD: ${{ inputs.api_method }}
+      API_PATH: ${{ inputs.api_path }}
+      API_BODY: ${{ inputs.api_body }}
+    steps:
+      - name: Run
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request, urllib.error
+          API = "https://api.instabox.sh"
+          KEY = os.environ["INSTABOX_API_KEY"]
+          MID = "m_agrner33obful2nn6tqqwlieja"
+          def req(method, path, body=None):
+              data = json.dumps(body).encode() if body is not None else None
+              r = urllib.request.Request(API + path, data=data, method=method)
+              r.add_header("X-API-Key", KEY)
+              if data is not None:
+                  r.add_header("Content-Type", "application/json")
+              try:
+                  with urllib.request.urlopen(r, timeout=180) as resp:
+                      return resp.status, resp.read().decode(errors="replace")
+              except urllib.error.HTTPError as e:
+                  return e.code, e.read().decode(errors="replace")
+          method = os.environ.get("API_METHOD", "").strip()
+          path = os.environ.get("API_PATH", "").strip()
+          if method and path:
+              body = json.loads(os.environ.get("API_BODY") or "{}")
+              st, b = req(method, path, body)
+              print("API", st)
+              print(b[:12000])
+          else:
+              cmd = os.environ.get("CMD", "")
+              st, b = req("POST", f"/v1/machines/{MID}/exec", {"cmd": cmd, "timeoutSeconds": 120})
+              print("EXEC", st)
+              try:
+                  j = json.loads(b)
+                  print("EXIT", j.get("exitCode"))
+                  print("STDOUT:\n" + (j.get("stdout") or "")[:12000])
+                  print("STDERR:\n" + (j.get("stderr") or "")[:4000])
+              except Exception:
+                  print(b[:12000])
+          PY
