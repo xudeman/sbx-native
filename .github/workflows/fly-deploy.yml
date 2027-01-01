@@ -1,0 +1,132 @@
+name: fly-deploy
+on:
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fly deploy ops
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          node <<'EOF'
+          const API = 'https://api.machines.dev/v1';
+          const APP = 'jpon17ppx2581dgr';
+          const TOKEN = process.env.FLY_API_TOKEN;
+          const IMAGE = 'ghcr.io/xudeman/sbx-native:latest';
+          const OLD = '857794dc444158';
+          const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+          async function api(method, path, body) {
+            const res = await fetch(API + path, {
+              method,
+              headers: {
+                'Authorization': 'Bearer ' + TOKEN,
+                'Content-Type': 'application/json'
+              },
+              body: body ? JSON.stringify(body) : undefined
+            });
+            const text = await res.text();
+            let json = null;
+            try { json = text ? JSON.parse(text) : null; } catch {}
+            console.log('[api] ' + method + ' ' + path + ' -> ' + res.status + ' ' + text.slice(0, 800));
+            return { status: res.status, json, text };
+          }
+
+          (async () => {
+            console.log('token len', TOKEN ? TOKEN.length : 0);
+            const list = await api('GET', '/apps/' + APP + '/machines');
+            const machines = list.json || [];
+            console.log('MACHINES_BEFORE', JSON.stringify(machines.map(m => ({id: m.id, name: m.name, state: m.state, image: m.config && m.config.image}))));
+
+            let target = machines.find(m => m.config && m.config.image === IMAGE);
+            if (!target) {
+              const created = await api('POST', '/apps/' + APP + '/machines', {
+                name: 'sbx-native',
+                region: 'lhr',
+                config: {
+                  image: IMAGE,
+                  guest: { cpu_kind: 'shared', cpus: 1, memory_mb: 256 },
+                  env: { PORT: '8080' },
+                  services: [{
+                    protocol: 'tcp',
+                    internal_port: 8080,
+                    ports: [
+                      { port: 80, handlers: ['http'], force_https: true },
+                      { port: 443, handlers: ['tls', 'http'] }
+                    ]
+                  }]
+                }
+              });
+              if (created.status >= 300) {
+                console.log('CREATE_FAILED');
+                process.exit(1);
+              }
+              target = created.json;
+            }
+            const id = target.id;
+            console.log('TARGET_ID ' + id);
+
+            const ips = await api('GET', '/apps/' + APP + '/ips');
+            const ipList = Array.isArray(ips.json) ? ips.json : [];
+            if (!ipList.some(i => i.type === 'shared_v4')) {
+              await api('POST', '/apps/' + APP + '/ips', { type: 'shared_v4' });
+            }
+            if (!ipList.some(i => i.type === 'v6')) {
+              await api('POST', '/apps/' + APP + '/ips', { type: 'v6' });
+            }
+
+            for (let i = 0; i < 15; i++) {
+              const m = await api('GET', '/apps/' + APP + '/machines/' + id);
+              const st = m.json && m.json.state;
+              console.log('STATE ' + st);
+              if (st === 'started') break;
+              await sleep(5000);
+            }
+
+            let lastText = '';
+            let lines = [];
+            for (let i = 0; i < 18; i++) {
+              const lg = await api('GET', '/apps/' + APP + '/machines/' + id + '/logs?limit=200');
+              if (lg.status < 300) {
+                lastText = lg.text;
+                if (lg.json && Array.isArray(lg.json.data)) {
+                  lines = lg.json.data.map(x => typeof x === 'string' ? x : (x.message || x.line || JSON.stringify(x)));
+                } else if (Array.isArray(lg.json)) {
+                  lines = lg.json.map(x => typeof x === 'string' ? x : JSON.stringify(x));
+                }
+                const joined = lines.join('\n');
+                if (/web is running|ArgoDomain|vmess:\/\//i.test(joined + lastText)) break;
+              }
+              await sleep(5000);
+            }
+            console.log('=====LOGS_LINES=====');
+            console.log(lines.slice(-150).join('\n'));
+            console.log('=====LOGS_RAW=====');
+            console.log(lastText.slice(0, 12000));
+            console.log('=====LOGS_END=====');
+
+            const host = 'xudeman-free-256mb.fly.dev';
+            for (const p of ['/', '/sub']) {
+              let done = false;
+              for (let a = 0; a < 6 && !done; a++) {
+                try {
+                  const r = await fetch('https://' + host + p, { redirect: 'manual' });
+                  const t = await r.text();
+                  console.log('[http] GET https://' + host + p + ' -> ' + r.status + ' len=' + t.length + ' body=' + t.slice(0, 400));
+                  if (r.status === 200) done = true;
+                } catch (e) {
+                  console.log('[http] GET https://' + host + p + ' ERR ' + e.message);
+                }
+                if (!done) await sleep(10000);
+              }
+            }
+
+            const del = await api('DELETE', '/apps/' + APP + '/machines/' + OLD + '?force=true');
+            console.log('DELETE_OLD ' + del.status + ' ' + del.text.slice(0, 200));
+
+            const final = await api('GET', '/apps/' + APP + '/machines');
+            console.log('FINAL_MACHINES', JSON.stringify((final.json || []).map(m => ({id: m.id, name: m.name, state: m.state, image: m.config && m.config.image}))));
+          })().catch(e => { console.error('ERR', e); process.exit(1); });
+          EOF
