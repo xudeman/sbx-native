@@ -1,0 +1,87 @@
+name: altare-probe
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Probe Altare node
+        run: |
+          set +e
+          echo "=== DNS ==="
+          getent ahostsv4 nl-ams03.altare.global | head -5
+          echo "=== sub URL ==="
+          curl -s -m 20 -o /tmp/sub.txt -w 'sub code=%{http_code} remote=%{remote_ip} connect=%{time_connect} ttfb=%{time_starttransfer} total=%{time_total} size=%{size_download}\n' 'http://nl-ams03.altare.global:30226/daae70b76012b656'
+          echo "--- sub body head ---"
+          head -c 200 /tmp/sub.txt; echo
+          echo "=== TCP checks ==="
+          python3 - <<'PY'
+          import socket, time
+          for host, port in [("23.109.214.191", 30110), ("23.109.214.191", 30226)]:
+              for i in range(3):
+                  t0 = time.time()
+                  s = socket.socket()
+                  s.settimeout(6)
+                  try:
+                      s.connect((host, port))
+                      print("tcp %s:%d attempt %d CONNECTED %d ms" % (host, port, i+1, round((time.time()-t0)*1000)))
+                  except Exception as e:
+                      print("tcp %s:%d attempt %d FAIL %s: %s after %d ms" % (host, port, i+1, type(e).__name__, e, round((time.time()-t0)*1000)))
+                  finally:
+                      s.close()
+          PY
+          echo "=== xray ==="
+          mkdir -p /tmp/x && cd /tmp/x
+          curl -fsSL -o xray.zip https://github.com/XTLS/Xray-core/releases/latest/download/Xray-linux-64.zip
+          unzip -q -o xray.zip
+          chmod +x xray
+          ./xray version | head -2
+          python3 - <<'PY'
+          import json
+          stream = {
+              "network": "tcp",
+              "security": "reality",
+              "realitySettings": {
+                  "serverName": "www.iij.ad.jp",
+                  "fingerprint": "firefox",
+                  "publicKey": "VYrBqS9_zkjuwqr0-86GHRsXxOqsZpVOAWTW6i5-fng",
+                  "shortId": "",
+                  "spiderX": "/"
+              }
+          }
+          base = {
+              "log": {"loglevel": "debug"},
+              "inbounds": [{"listen": "127.0.0.1", "port": 1080, "protocol": "socks", "settings": {"udp": False}}],
+          }
+          flat = dict(base)
+          flat["outbounds"] = [{"protocol": "vless", "settings": {"address": "23.109.214.191", "port": 30110, "id": "0e98e6e7-d7ff-4847-a144-390a586e3949", "encryption": "none", "flow": "xtls-rprx-vision"}, "streamSettings": stream}]
+          vnext = dict(base)
+          vnext["outbounds"] = [{"protocol": "vless", "settings": {"vnext": [{"address": "23.109.214.191", "port": 30110, "users": [{"id": "0e98e6e7-d7ff-4847-a144-390a586e3949", "encryption": "none", "flow": "xtls-rprx-vision"}]}]}, "streamSettings": stream}]
+          open("/tmp/x/flat.json", "w").write(json.dumps(flat))
+          open("/tmp/x/vnext.json", "w").write(json.dumps(vnext))
+          PY
+          CFG=flat.json
+          if ./xray run -test -c /tmp/x/flat.json > /tmp/x/test-flat.log 2>&1; then
+            echo "flat config ok"
+          else
+            echo "flat config test failed:"; tail -5 /tmp/x/test-flat.log
+            CFG=vnext.json
+            if ./xray run -test -c /tmp/x/vnext.json > /tmp/x/test-vnext.log 2>&1; then
+              echo "vnext config ok"
+            else
+              echo "vnext config test failed:"; tail -5 /tmp/x/test-vnext.log
+            fi
+          fi
+          echo "using $CFG"
+          (./xray run -c /tmp/x/$CFG > /tmp/x/xray.log 2>&1 &)
+          sleep 3
+          echo "=== via tunnel ==="
+          curl -s -m 25 -x socks5h://127.0.0.1:1080 -o /dev/null -w 'example code=%{http_code} total=%{time_total}\n' http://example.com/
+          curl -s -m 25 -x socks5h://127.0.0.1:1080 -o /dev/null -w 'g204 code=%{http_code} total=%{time_total}\n' https://www.google.com/generate_204
+          curl -s -m 30 -x socks5h://127.0.0.1:1080 -o /dev/null -w 'cf1MB code=%{http_code} ttfb=%{time_starttransfer} total=%{time_total} size=%{size_download}\n' 'https://speed.cloudflare.com/__down?bytes=1000000'
+          echo "=== xray log tail ==="
+          tail -40 /tmp/x/xray.log
+          exit 0
